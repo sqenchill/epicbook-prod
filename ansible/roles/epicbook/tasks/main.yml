@@ -1,0 +1,116 @@
+---
+- name: Install MySQL server
+  ansible.builtin.apt:
+    name: mysql-server
+    state: present
+    update_cache: yes
+
+- name: Ensure MySQL is started and enabled
+  ansible.builtin.service:
+    name: mysql
+    state: started
+    enabled: true
+
+- name: Install Python MySQL dependency
+  ansible.builtin.apt:
+    name: python3-pymysql
+    state: present
+
+- name: Install NodeSource setup script dependencies
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - gnupg
+    state: present
+
+- name: Add NodeSource repository
+  ansible.builtin.shell: curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+  args:
+    creates: /etc/apt/sources.list.d/nodesource.list
+
+- name: Install Node.js
+  ansible.builtin.apt:
+    name: nodejs
+    state: present
+    update_cache: yes
+
+- name: Install PM2 globally
+  ansible.builtin.npm:
+    name: pm2
+    global: yes
+
+- name: Remove existing app directory if present
+  ansible.builtin.file:
+    path: "{{ app_dest }}"
+    state: absent
+
+- name: Clone EpicBook repository
+  ansible.builtin.git:
+    repo: "{{ app_repo }}"
+    dest: "{{ app_dest }}"
+    version: main
+    force: true
+
+- name: Set ownership on app directory
+  ansible.builtin.file:
+    path: "{{ app_dest }}"
+    owner: "{{ app_user }}"
+    group: "{{ app_group }}"
+    recurse: true
+
+- name: Install npm dependencies
+  community.general.npm:
+    path: "{{ app_dest }}"
+
+- name: Create MySQL database
+  community.mysql.mysql_db:
+    name: "{{ db_name }}"
+    state: present
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+
+- name: Import schema
+  ansible.builtin.shell: mysql -u root {{ db_name }} < {{ app_dest }}/db/BuyTheBook_Schema.sql
+  args:
+    creates: /tmp/epicbook_schema_loaded
+
+- name: Mark schema as loaded
+  ansible.builtin.file:
+    path: /tmp/epicbook_schema_loaded
+    state: touch
+
+- name: Import author seed
+  ansible.builtin.shell: mysql -u root {{ db_name }} < {{ app_dest }}/db/author_seed.sql
+  args:
+    creates: /tmp/epicbook_author_seed_loaded
+
+- name: Mark author seed as loaded
+  ansible.builtin.file:
+    path: /tmp/epicbook_author_seed_loaded
+    state: touch
+
+- name: Import books seed
+  ansible.builtin.shell: mysql -u root {{ db_name }} < {{ app_dest }}/db/books_seed.sql
+  args:
+    creates: /tmp/epicbook_books_seed_loaded
+
+- name: Mark books seed as loaded
+  ansible.builtin.file:
+    path: /tmp/epicbook_books_seed_loaded
+    state: touch
+
+- name: Deploy config.json
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ app_dest }}/config/config.json"
+    owner: "{{ app_user }}"
+    group: "{{ app_group }}"
+    mode: "0644"
+
+- name: Stop existing PM2 app if present
+  ansible.builtin.shell: pm2 delete epicbook || true
+
+- name: Start EpicBook with PM2
+  ansible.builtin.shell: |
+    cd {{ app_dest }}
+    pm2 start server.js --name epicbook
+  notify: Reload nginx
